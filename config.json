@@ -1,0 +1,18 @@
+{
+  "start_url": "https://claude.ai/",
+  "poll_seconds": 5,
+  "continue_stability_seconds": 2.5,
+  "auto_click_continue": true,
+  "auto_click_quota_retry": true,
+  "completion_require_download_all": true,
+  "completion_require_final_summary": true,
+  "completion_min_sections": 2,
+  "completion_sections": [
+    "Umsetzung",
+    "Absicherung",
+    "Befehle",
+    "Reihenfolge der Tickets"
+  ],
+  "stop_when_pr_package_ready": true,
+  "cdp_url": "http://127.0.0.1:9222"
+}
