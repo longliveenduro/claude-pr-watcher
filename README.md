@@ -1,25 +1,41 @@
-# Claude PR Watcher 1.5 (Ubuntu 26.04 / Wayland)
+# Claude PR Watcher 1.6 (Ubuntu 26.04 / Wayland)
 
 Eigenständiges Python-Programm zur Überwachung eines Claude.ai-Chats. **Kein systemd-Dienst.** Start und Stop erfolgen über Shell-Skripte.
 
-## Update aus Version 1.4
+## Update aus Version 1.5
 
 Bei einer bestehenden Installation unter `~/bin/claude-pr-watcher` oder `~/tools/claude-pr-watcher` genügt es, den Watcher zu stoppen und `app.py` zu ersetzen. Die Chrome-Anmeldung, das Browserprofil und `config.json` bleiben erhalten:
 
 ```bash
 cd ~/bin/claude-pr-watcher
 ./stop.sh
-cp app.py app.py.v1.4.bak
-mkdir -p /tmp/cpw-v1.5
-unzip -oq ~/Downloads/claude-pr-watcher-ubuntu-v1.5.zip -d /tmp/cpw-v1.5
-cp /tmp/cpw-v1.5/claude-pr-watcher/app.py .
-cp /tmp/cpw-v1.5/claude-pr-watcher/tests/test_upgrade_dialog.py tests/
-cp /tmp/cpw-v1.5/claude-pr-watcher/README.md .
+cp app.py app.py.v1.5.bak
+mkdir -p /tmp/cpw-v1.6
+unzip -oq ~/Downloads/claude-pr-watcher-ubuntu-v1.6.zip -d /tmp/cpw-v1.6
+cp /tmp/cpw-v1.6/claude-pr-watcher/app.py .
+cp /tmp/cpw-v1.6/claude-pr-watcher/tests/test_upgrade_dialog.py tests/
+cp /tmp/cpw-v1.6/claude-pr-watcher/README.md .
 .venv/bin/python -m py_compile app.py
 .venv/bin/python -m pytest -q
 ```
 
 Zuerst mit `./start.sh --dry-run` prüfen. In diesem Modus wird ein erkannter Quota-Upgrade-Dialog protokolliert, aber **nicht** geschlossen. Für den automatischen Klick auf **„Not now“** danach `./start.sh` verwenden.
+
+## Änderungen in Version 1.6
+
+Version 1.6 ergänzt eine zweite, inzwischen beobachtete Variante des Kontingent-Upgrade-Dialogs:
+
+- Überschrift: `Keep chatting with Claude Pro`.
+- Kontingenttext: `Your free messages return at 5:40 PM, or keep going now with Pro.` (die Uhrzeit ist variabel).
+- `Not now` ist hier kein natives `<button>`, sondern ein klickbares Textelement mit `data-cds="TextLink"`, `role="button"` und `tabindex="0"`.
+- Die anderen sichtbaren Aktionen heißen `Upgrade to Pro` (nativer Button) und `See all plans` (ebenfalls `role="button"`).
+- Der Watcher verwendet für `Not now` deshalb den semantischen Playwright-Rollen-Locator `get_by_role("button", name="Not now", exact=True)`. Damit werden sowohl native Buttons als auch Elemente mit `role="button"` unterstützt.
+- Die Identifikation verlangt Überschrift, beide Teile des Kontingenttexts und die drei erwarteten Aktionsnamen im selben Dialogcontainer. Ein allgemeiner Pro-Upsell ohne die Reset-Zeit wird nicht automatisch geschlossen.
+- Ausschließlich `Not now` wird angeklickt. `Upgrade to Pro` und `See all plans` werden niemals ausgewählt.
+
+Die ältere Variante bleibt unterstützt: `Upgrade to keep chatting`, `You hit your 5-hour message limit. It resets at …`, sowie `Not now` und `Explore plans`.
+
+Vor dem Klick werden Sichtbarkeit, Aktivierung und Playwright-Actionability mit `click(trial=True)` geprüft. Vor dem echten Klick wird der Dialog erneut lokalisiert. Der Dialog wird vor der normalen Chat-Klassifizierung bearbeitet, damit er nicht die darunterliegende Chat-Ansicht verdeckt. Im `--dry-run` wird nur protokolliert. Bei mehrdeutiger oder unvollständiger Struktur bleibt der Dialog offen.
 
 ## Änderungen in Version 1.5
 
@@ -182,7 +198,7 @@ Die Abschlussprüfung ist absichtlich konservativ. Falls Claude deinen Antwortau
 
 ## Tests
 
-Die Paketversion 1.5 enthält 15 Unit-Tests. Der Dialog wurde zusätzlich in einer lokalen Chromium-Integration mit derselben DOM-Struktur geprüft: „Not now“ wurde genau einmal ausgelöst, der Dialog verschwand und „Explore plans“ blieb unberührt.
+Die Paketversion 1.6 enthält 19 Unit-Tests. Für die zweite Variante liegt ein reduziertes, anonymisiertes DOM-Fixture unter `tests/fixtures/keep-chatting-with-claude-pro.html`. Beide beobachteten Dialogvarianten wurden zusätzlich in einer lokalen Chromium-Integration mit repräsentativen DOM-Strukturen geprüft: „Not now“ wurde jeweils genau einmal ausgelöst und der Dialog verschwand; „Explore plans“, „Upgrade to Pro“ und „See all plans“ blieben unberührt.
 
 Nach `./install.sh`:
 
@@ -224,3 +240,247 @@ Chrome-Profil zurücksetzen (löscht die gespeicherte Anmeldung; Chrome vorher s
 mv ~/.local/share/claude-pr-watcher/chrome-profile \
    ~/.local/share/claude-pr-watcher/chrome-profile.backup
 ```
+
+## Entwicklungswissen und Praxisfälle – Übergabe ohne Chat-Kontext
+
+Dieses Kapitel fasst die bei der Entwicklung und beim Betrieb beobachteten Anforderungen und Claude-DOM-Fälle zusammen. Es ist als technische Übergabe für spätere Änderungen gedacht. Die DOM-Attribute stammen aus konkreten Benutzerbeispielen vom 10. Dezember 2026; sie sind keine garantierte oder öffentliche Claude-Schnittstelle und müssen nach UI-Änderungen erneut geprüft werden.
+
+### 1. Zweck und fachlicher Ablauf
+
+Der Watcher unterstützt einen manuellen GitHub-Issue-zu-PR-Workflow mit Claude.ai. Der Benutzer gibt Claude einen Issue-Link und fordert typischerweise:
+
+1. Issue und lokales Repository untersuchen sowie notwendige externe Dokumentation lesen.
+2. Bei Unklarheiten zuerst Rückfragen stellen und auf die Antwort des Benutzers warten.
+3. Die Lösung als vorbereiteten Patch und PR-Body-Datei bereitstellen, nicht selbstständig in das lokale Repository einspielen oder einen PR veröffentlichen.
+4. Tests und gegebenenfalls `test_complexity.py` bzw. die Komplexitätsmessung berücksichtigen.
+5. Wenn weitere Tickets entstehen, Abhängigkeiten in sinnvoller Reihenfolge dokumentieren, `Blocked by` auch für empfohlene Reihenfolgen setzen, abhängige Tickets mit einer Sektion „Vorbedingung(en)“ versehen und ein `gh`-Skript zum Anlegen der Tickets liefern.
+
+Typische lokale Annahmen aus dem Prompt sind:
+
+- Patch und PR-Body liegen nach dem Download unter `~/Downloads/files/`.
+- Das Repository liegt unter `~/prj/ai-batch-ui`.
+- `git am` soll den Patch-Autor erhalten; **niemals `--reset-author` vorschlagen**.
+
+Der Watcher führt diese Git-/GitHub-Arbeit ausdrücklich nicht selbst aus. Er überwacht nur den Claude-Chat, die Kontingentfortsetzung, Rückfragen und die Lieferung der erwarteten Dateien samt Abschlussbericht. Diese Trennung ist eine Sicherheits- und Zuständigkeitsgrenze.
+
+### 2. Browser- und Laufzeitarchitektur
+
+- Zielsystem ist Ubuntu 26.04 mit grafischer Wayland-Sitzung.
+- Start und Stop erfolgen bewusst über `start.sh` und `stop.sh`; es soll **keine systemd-Service-Unit** eingerichtet werden.
+- Playwright verbindet sich als CDP-Client mit einem bereits laufenden, regulär installierten Google Chrome Stable.
+- Das Watcher-Profil ist separat: `~/.local/share/claude-pr-watcher/chrome-profile`. Das normale Chrome-Profil bleibt unberührt.
+- Google-Anmeldung erfolgt manuell in regulärem Chrome. Der von Playwright heruntergeladene „Chrome for Testing“-Browser führte beim Google-Login zu einer Ablehnung und soll nicht für die interaktive Anmeldung verwendet werden.
+- Der CDP-Endpunkt ist ausschließlich `http://127.0.0.1:9222`; niemals an `0.0.0.0` oder eine LAN-Schnittstelle binden. CDP gewährt weitreichende Kontrolle über die Browser-Sitzung.
+- Der Bildschirm darf ausgeschaltet sein. Suspend/Standby oder das Beenden der Chrome-Sitzung unterbrechen die Überwachung.
+- `ydotool`, `/dev/uinput` und die Gruppenmitgliedschaft `input` gehörten zum ersten Koordinatenklick-Prototyp. Sie sind für die Playwright-/CDP-Version nicht mehr erforderlich und sollen nicht als aktuelle Abhängigkeit dokumentiert oder installiert werden.
+
+Typischer Ablauf:
+
+```bash
+./login-browser.sh       # separates Profil, normales Chrome, kein CDP-Port
+# manuell bei Claude anmelden, Issue-Chat öffnen, Chrome vollständig schließen
+./open-browser.sh        # dasselbe Profil mit CDP auf 127.0.0.1:9222
+./start.sh --dry-run     # zuerst nur erkennen und protokollieren
+./start.sh               # erst nach erfolgreicher Prüfung automatisch handeln
+./stop.sh                # Watcher stoppen; Chrome bleibt geöffnet
+```
+
+### 3. DOM-Beobachtungen und bevorzugte Selektoren
+
+Die Beispiele unten stammen aus vom Benutzer bereitgestellten DOM-Ausschnitten. Dynamische IDs wie `_r_7d_`, `base-ui-_r_2n_`, Klassen wie `_lvj0g` oder komplette CSS-Klassenketten sind nicht stabil und dürfen nicht als Selektorgrundlage dienen. Bevorzuge zugängliche Rollen und Namen sowie gezielte `data-testid`-Attribute. Auch `data-testid` und interne `data-*`-Attribute können sich ändern; Änderungen deshalb mit gespeicherten Fixtures und einem Live-Dry-Run absichern.
+
+**Transcript und Assistant-Turn**
+
+- Transcript-Zeilen wurden als `article[data-transcript-row="true"]` beobachtet.
+- Assistant-Zeilen zusätzlich als `[data-perf-row="assistant"]`.
+- Der eigentliche Antwortcontainer war `[data-testid="assistant-message"]`.
+- Der Streaming-Status lag auf `data-is-streaming` (`"true"`/`"false"`); `data-reply-tail` hatte unter anderem die Werte `activity`, `text` und `card`.
+- `data-is-streaming="false"` allein beweist keine abgeschlossene Aufgabe. Ein Turn kann wegen eines Kontingentstopps oder einer Unterbrechung ebenfalls nicht streamen.
+
+**Dateianhänge**
+
+- Anhangkarten wurden innerhalb des letzten Assistant-Turns mit `[data-testid="file-card-block"]` beobachtet.
+- Eine Patchkarte enthielt als Typ `PATCH`.
+- Die PR-Body-Datei erschien als `Document · MD` bzw. mit `.md`-Dateinamen.
+- Die Schaltfläche `Download all` lag ebenfalls beim Assistant-Turn.
+- Anhänge aus älteren Assistant-Turns dürfen nicht ungeprüft als Lieferung der aktuellen Aufgabe gewertet werden. Für die Abschlussbewertung sind Patch, Markdown-Body und – sofern in der Konfiguration verlangt – `Download all` im relevanten letzten Assistant-Turn zusammen zu betrachten.
+
+**Kontingent-Pausebanner**
+
+Ein beobachteter aktueller Quota-Zustand war:
+
+```html
+<div data-testid="message-warning" role="status">
+  Paused when your free usage ran out.
+  Continue to pick up where Claude stopped.
+  <button type="button">Continue</button>
+</div>
+```
+
+Wichtige Regeln:
+
+- Das Banner über `[data-testid="message-warning"]` erkennen und seinen sichtbaren Text auf die Quota-Phrasen prüfen.
+- Den exakten Button `Continue` ausschließlich innerhalb dieses Banners suchen. Nicht irgendeinen globalen `Continue`-Button verwenden.
+- Es muss genau ein sichtbarer passender Button existieren. Bei null oder mehreren Kandidaten nicht klicken.
+- Ein `Continue`-Button im Quota-Banner ist von generischen Buttons und dem Retry-Button in der Toolbar zu unterscheiden.
+
+**Widersprüchlicher `data-trigger-disabled`-Wrapper**
+
+Im echten Browser wurde nach Ablauf der Sperre diese Kombination beobachtet:
+
+```json
+{
+  "disabled": false,
+  "ariaDisabled": null,
+  "triggerDisabled": true,
+  "pointerEvents": "auto",
+  "visible": true
+}
+```
+
+Der Wrapper hatte weiterhin `data-trigger-disabled=""`, obwohl der Button selbst sichtbar und anklickbar war. Deshalb gilt:
+
+- `data-trigger-disabled` nur als Diagnoseinformation protokollieren, nicht allein als Sperrbeweis verwenden.
+- Native Sperren (`button.disabled`, `aria-disabled="true"`, `inert`-Vorfahren und `pointer-events: none`) bleiben harte Ausschlusskriterien.
+- Playwright `locator.click(trial=True)` ist der maßgebliche Actionability-Test, ohne einen Klick auszuführen.
+- Vor einem echten Klick erneut den Zustand lesen und den Trial-Test wiederholen. Danach nur einmal klicken und den Folgezustand beobachten.
+- Bei Timeout, Mehrdeutigkeit oder widersprüchlichen Merkmalen niemals auf Koordinatenklicks ausweichen.
+
+**Rate-Limit-Retry**
+
+Es wurde ein Toolbar-Button `[data-testid="action-bar-retry"]` beobachtet, dessen `aria-label` beispielsweise `Retry: Usage limit reached. Resets at 12:00 PM.` enthielt. Ein einfacher `Retry`-Button gehört nicht automatisch zum Kontingent-Recovery. Nur eine ausdrücklich quota-/rate-limit-bezeichnete Retry-Aktion darf – nach separater Prüfung und gemäß `auto_click_quota_retry` – berücksichtigt werden.
+
+### 4. Upgrade-Popups am Kontingentwechsel
+
+Es sind zwei modale Varianten bekannt. Beide müssen durch Überschrift, Reset-/Kontingenttext und die zugehörigen Aktionen im selben Dialogcontainer eindeutig bestätigt werden.
+
+**Variante A – klassischer Dialog**
+
+- Überschrift: `Upgrade to keep chatting`.
+- Text: `You hit your 5-hour message limit. It resets at ...`.
+- Aktionen: native Buttons `Not now` und `Explore plans`.
+
+**Variante B – Pro-Angebot mit Textlinks**
+
+- Überschrift: `Keep chatting with Claude Pro`.
+- Text: `Your free messages return at <Uhrzeit>, or keep going now with Pro.`. Die Uhrzeit ändert sich.
+- `Upgrade to Pro` ist ein nativer Button.
+- `See all plans` und `Not now` sind `role="button"`-Elemente (`Not now` trägt im beobachteten DOM `data-cds="TextLink"`). Es gibt in dieser Variante keinen nativen Not-now-Button.
+
+Für beide Varianten verwendet der Watcher den semantischen Locator `get_by_role("button", name="Not now", exact=True)`. Damit muss nicht auf den konkreten HTML-Tag festgelegt werden, aber die Rolle und der exakte zugängliche Name bleiben erforderlich.
+
+Sicherheitsregeln:
+
+1. Nur eine der beiden ausdrücklich bekannten Kombinationen aus Dialogüberschrift, Quota-/Resettext und Aktionsnamen akzeptieren.
+2. Alle Nachweise müssen innerhalb desselben sichtbaren Dialogcontainers liegen.
+3. Ausschließlich das exakt benannte `Not now`-Element verwenden.
+4. `Explore plans`, `Upgrade to Pro` und `See all plans` niemals anklicken.
+5. Sichtbarkeit, Aktivierung und Playwright-Trial (`click(trial=True)`) für `Not now` prüfen; unmittelbar vor dem Klick den Dialog erneut lokalisieren.
+6. Nach dem Klick prüfen, ob der Dialog verschwunden ist. Bei Misserfolg keinen wiederholten schnellen Klick ausführen.
+7. Im `--dry-run` Dialog nur protokollieren, nicht schließen.
+8. Dialogbehandlung muss vor der normalen Chat-Klassifizierung erfolgen, weil das Modal den darunterliegenden Chat überlagert.
+9. Ein generischer Pro-Upsell ohne die passende Kontingent-/Resetmeldung wird nicht geschlossen.
+
+Das Schließen mit `Not now` ist keine Zustimmung zu einem Upgrade. Alle Upgrade- und Tarifauswahlaktionen bleiben unberührt.
+
+### 5. Rückfragen und Multiple-Choice
+
+Claude kann vor oder während der Umsetzung Rückfragen stellen. Beispiele sind eine Frage mit nummerierten Optionen und einer letzten Freitextoption wie `Other`, `Something else`, `Sonstiges` oder `Freitext`.
+
+- Der Zustand `NEEDS_USER` hat Vorrang vor Kontingentklicks und vor `DONE`.
+- Der Watcher wählt niemals eine Option aus und gibt keinen Text ein.
+- Hinweise können sichtbare Radio-/Checkbox-/Option-Controls, mehrere Listenoptionen und Frageformulierungen wie `Please choose`, `Which option`, `Would you like`, `Welche Option` oder `Bitte wähle` sein.
+- Die gegenwärtige Erkennung ist heuristisch und arbeitet mit Text und sichtbaren Controls des letzten Assistant-Turns. Sie kann neue Claude-Komponenten oder anders formulierte Rückfragen übersehen. Bei Unsicherheit ist Pausieren sicherer als Fortsetzen.
+- Bei einer erkannten Rückfrage Desktop-Benachrichtigung ausgeben und bis zur manuellen Antwort weiter pausieren.
+
+### 6. Wann ist eine PR-Aufgabe wirklich fertig?
+
+Ein reales Beispiel zeigte bereits vorhandene Patch- und PR-Body-Anhänge, während die letzte Antwort noch lautete: `870 schnelle Tests grün ... Jetzt die UI-Tests im Endzustand.` Das war ein Zwischenstand; Claude sollte nach Kontingentfreigabe weiterarbeiten. Daher gilt ausdrücklich:
+
+**Patch + PR-Body allein bedeuten niemals `DONE`.**
+
+Die derzeit konservative Abschlussregel verlangt standardmäßig:
+
+- Patch-Anhang im letzten Assistant-Turn.
+- PR-Body-Anhang (Markdown/Document) im letzten Assistant-Turn.
+- `Download all`, sofern `completion_require_download_all=true`.
+- Erkennbare finale Zusammenfassung, z. B. `Patch und PR-Text für #78 sind fertig` oder eine sinngleiche konfigurierte Formulierung.
+- Mindestens `completion_min_sections` Abschnitte aus der konfigurierten Liste, standardmäßig `Umsetzung`, `Absicherung`, `Befehle`, `Reihenfolge der Tickets`.
+- Kein aktives Kontingentbanner, keine offene Rückfrage und keine Generierung; `data-is-streaming` darf nicht `"true"` sein.
+
+Beispiele:
+
+- `Patchdatei und PR-Body wurden erstellt. Jetzt prüfe ich die Tests.` → kein `DONE`.
+- `870 schnelle Tests grün. Jetzt die UI-Tests im Endzustand.` plus beide Dateien und Quota-Banner → `WAITING_FOR_QUOTA`, nicht `DONE`.
+- `Patch und PR-Text für #78 sind fertig`, danach die abschließenden Abschnitte und Dateien, ohne Quota/Rückfrage/Generierung → kann `DONE` sein.
+
+Die Erkennung des Abschlusstextes ist absichtlich nicht als beliebiges Schlüsselwort-Matching implementiert. Falls Claude seinen Antwortaufbau ändert, zuerst Beispieldaten sammeln und Tests ergänzen. `completion_sections` und `completion_min_sections` sind konfigurierbar; Anforderungen nicht nur deshalb lockern, damit der Watcher früher beendet.
+
+### 7. Zustandspriorität und Sicherheitsinvarianten
+
+Die wesentliche Priorität lautet:
+
+1. `NEEDS_USER`: Rückfrage/Auswahl – keine automatische Interaktion.
+2. `DONE`: Nur vollständig erkanntes PR-Paket und Abschlussbericht, ohne Quota, Rückfrage oder Generierung.
+3. `QUOTA_UPGRADE_DIALOG`: Spezifisches 5-Stunden-Upgrade-Modal; ausschließlich `Not now`.
+4. `QUOTA_READY` / `QUOTA_READY_RETRY`: Eindeutig aktivierte, spezifische Kontingentaktion; Stabilitätsprüfung und einmaliger Klick.
+5. `WAITING_FOR_QUOTA`: Quota vorhanden, aber kein sicher anklickbarer Fortsetzungsbutton.
+6. `WORKING`, `ARTIFACTS_PENDING_FINAL` oder `MONITORING` je nach aktuellem Inhalt.
+
+Wichtige Invarianten für zukünftige Änderungen:
+
+- Nie eine generische `Continue`- oder `Retry`-Schaltfläche außerhalb des passenden Kontextcontainers klicken.
+- Nie `Explore plans` anklicken.
+- Nie Multiple-Choice beantworten oder Freitext erfinden.
+- Nie einen Zwischenstand wegen vorhandener Anhänge als fertig einstufen.
+- Pro Kontingentzyklus höchstens eine Fortsetzungsaktion; erst nach erkanntem Zustandswechsel bzw. Verschwinden des Quota-Zustands zurücksetzen.
+- Bei unklarem DOM, mehreren Kandidaten, Trial-Fehler oder nicht bestätigtem Folgezustand nicht klicken.
+- Kein Klick per festen Bildschirmkoordinaten; DOM/Playwright ist die maßgebliche Schnittstelle.
+- Im Dry-Run niemals Continue/Retry/Not-now-Klicks ausführen.
+
+### 8. Diagnose und Entwicklungsablauf
+
+Wenn das Log `MONITORING` meldet, obwohl im Browser ein Quota-Banner sichtbar ist, nicht sofort Selektoren ändern. Zuerst in der Chrome-Entwicklerkonsole prüfen, ob Banner und Button tatsächlich sichtbar sind und welche Attribute am Button und seinen Vorfahren stehen:
+
+```javascript
+const warning = [...document.querySelectorAll(
+  '[data-testid="message-warning"]'
+)].filter(e => e.getClientRects().length).at(-1);
+
+const button = [...(warning?.querySelectorAll('button') || [])]
+  .find(b => (b.innerText || '').trim() === 'Continue');
+
+({
+  warningFound: !!warning,
+  warningText: warning?.innerText,
+  buttonFound: !!button,
+  disabled: button?.disabled,
+  ariaDisabled: button?.getAttribute('aria-disabled'),
+  triggerDisabled: !!button?.closest('[data-trigger-disabled]'),
+  inertAncestor: !!button?.closest('[inert]'),
+  pointerEvents: button && getComputedStyle(button).pointerEvents,
+  visible: !!button && button.getClientRects().length > 0
+});
+```
+
+Für einen Upgrade-Dialog Überschrift, Reset-Text und Aktionsnamen innerhalb desselben Dialogcontainers prüfen. Keine zufälligen dynamischen IDs aus dem DOM übernehmen.
+
+Änderungen an der Erkennung sollten in dieser Reihenfolge erfolgen:
+
+1. Den vom Benutzer beobachteten HTML-Fall als minimiertes Fixture festhalten (sensitive Chat-Inhalte entfernen).
+2. Einen gezielten Unit-Test für den positiven Fall und mindestens einen negativen/mehrdeutigen Fall ergänzen.
+3. `python -m py_compile app.py` und `.venv/bin/python -m pytest -q` ausführen.
+4. Mit `./start.sh --dry-run` gegen die echte, manuell angemeldete Claude-Sitzung prüfen und die Logzeile kontrollieren.
+5. Erst nach bestätigter Klassifizierung Normalbetrieb aktivieren.
+6. Version und README aktualisieren, wenn sich Selektoren, Zustandsprioritäten, Konfigurationsschlüssel oder Sicherheitsinvarianten ändern.
+
+Die aktuell mitgelieferte automatische Testsuite enthält 19 Unit-Tests in `tests/`. Ein erfolgreicher Unit-Testlauf beweist nicht, dass die aktuelle Live-Claude-Oberfläche unverändert ist; der Dry-Run gegen die echte Sitzung bleibt erforderlich.
+
+### 9. Bekannte Grenzen und offene Entwicklungsaufgaben
+
+- Claude.ai ist eine dynamische Webanwendung. Interne Attribute und DOM-Hierarchien können ohne Vorankündigung geändert werden.
+- Die Frage-/Multiple-Choice-Erkennung ist heuristisch. Neue Beispiele für Karten, Buttons, Freitextoptionen und mehrsprachige Fragen sollten als Fixtures ergänzt werden.
+- Die Abschlussprüfung hängt teilweise an Formulierungen und Abschnittsüberschriften. Eine zukünftige Verbesserung könnte eine strukturierte, aber weiterhin konservative Klassifikation ergänzen. KI darf höchstens eine zusätzliche Diagnose liefern, niemals allein einen Klick oder eine Antwort autorisieren.
+- Nach einer Kontingentaktion sollte der Watcher den Übergang in einen neuen Assistant-Turn oder eine wieder aktive Generierung beobachten. Ein erfolgreich ausgelöster Klick ist noch kein Beweis, dass Claude tatsächlich fortgesetzt hat.
+- Der Watcher arbeitet absichtlich nur in einem ausgewählten Claude-Tab. Vor dem Normalbetrieb sicherstellen, dass das richtige Issue und der richtige Chat geöffnet sind.
+- Bei einem unerwarteten Zustand Diagnose protokollieren und pausieren; keine Fallback-Aktion mit Tastatur oder Bildschirmkoordinaten einführen.

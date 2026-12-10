@@ -38,3 +38,46 @@ def test_explore_plans_is_not_a_close_action():
     assert is_quota_upgrade_dialog(
         "Upgrade to keep chatting", body, ["Explore plans"]
     ) is False
+
+
+def test_keep_chatting_pro_quota_dialog_with_role_button_is_recognized():
+    body = """Keep chatting with Claude Pro
+    Your free messages return at 5:40 PM, or keep going now with Pro.
+    Higher usage limits
+    Monthly NZ$40/month
+    Yearly NZ$34/month
+    Upgrade to Pro
+    See all plans
+    Not now"""
+    assert is_quota_upgrade_dialog(
+        "Keep chatting with Claude Pro",
+        body,
+        ["Upgrade to Pro", "See all plans", "Not now"],
+    ) is True
+
+
+def test_keep_chatting_pro_dialog_without_reset_sentence_is_not_dismissed():
+    body = "Keep chatting with Claude Pro. Upgrade to Pro. See all plans. Not now."
+    assert is_quota_upgrade_dialog(
+        "Keep chatting with Claude Pro",
+        body,
+        ["Upgrade to Pro", "See all plans", "Not now"],
+    ) is False
+
+
+def test_keep_chatting_pro_dialog_without_all_expected_actions_is_not_dismissed():
+    body = "Your free messages return at 5:40 PM, or keep going now with Pro."
+    assert is_quota_upgrade_dialog(
+        "Keep chatting with Claude Pro",
+        body,
+        ["Upgrade to Pro", "Not now"],
+    ) is False
+
+
+def test_generic_pro_upsell_with_not_now_is_not_dismissed():
+    body = "Keep chatting with Claude Pro. Enjoy more features with Pro."
+    assert is_quota_upgrade_dialog(
+        "Keep chatting with Claude Pro",
+        body,
+        ["Upgrade to Pro", "See all plans", "Not now"],
+    ) is False

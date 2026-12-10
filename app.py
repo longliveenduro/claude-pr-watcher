@@ -18,7 +18,7 @@ from typing import Any
 
 from playwright.async_api import async_playwright, BrowserContext, Page
 
-APP_NAME = "Claude PR Watcher 1.5"
+APP_NAME = "Claude PR Watcher 1.6"
 HOME = Path.home()
 APP_DIR = HOME / ".local" / "share" / "claude-pr-watcher"
 STATE_DIR = HOME / ".local" / "state" / "claude-pr-watcher"
@@ -453,59 +453,83 @@ async def continue_button_state(
 def is_quota_upgrade_dialog(
     title: str, body_text: str, button_labels: list[str]
 ) -> bool:
-    """Identify Claude's quota-triggered upgrade modal, not generic upsell UI."""
+    """Identify either observed quota modal, not a generic subscription upsell.
+
+    Claude has shown two different quota dialogs:
+    1. "Upgrade to keep chatting" with "You hit your 5-hour message limit"
+       and native buttons "Not now" / "Explore plans".
+    2. "Keep chatting with Claude Pro" with a reset-time sentence and a
+       role=button text link "Not now", alongside "Upgrade to Pro" and
+       "See all plans".
+    """
     normalized_title = re.sub(r"\s+", " ", title or "").strip().casefold()
     normalized_body = re.sub(r"\s+", " ", body_text or "").strip()
-    labels = {re.sub(r"\s+", " ", item or "").strip().casefold() for item in button_labels}
-    has_quota_message = bool(
-        re.search(
+    labels = {
+        re.sub(r"\s+", " ", item or "").strip().casefold()
+        for item in button_labels
+    }
+
+    old_variant = (
+        normalized_title == "upgrade to keep chatting"
+        and bool(re.search(
             r"you hit your 5[- ]hour message limit.*?resets at",
             normalized_body,
             re.IGNORECASE,
-        )
+        ))
+        and {"not now", "explore plans"}.issubset(labels)
     )
-    return (
-        normalized_title == "upgrade to keep chatting"
-        and has_quota_message
-        and "not now" in labels
-        and "explore plans" in labels
+
+    new_variant = (
+        normalized_title == "keep chatting with claude pro"
+        and bool(re.search(r"your free messages return at\b", normalized_body, re.I))
+        and bool(re.search(r"or keep going now with pro\b", normalized_body, re.I))
+        and {"not now", "upgrade to pro", "see all plans"}.issubset(labels)
     )
+    return old_variant or new_variant
 
 
 async def locate_quota_upgrade_dialog(page: Page) -> tuple[Any, Any] | None:
-    """Return the verified quota modal root and its exact 'Not now' button.
+    """Return a verified quota modal root and its exact accessible 'Not now' action.
 
-    The heading and both action labels must occur in the same nearest ancestor.
-    This avoids clicking an unrelated button elsewhere on the page and explicitly
-    excludes the neighbouring 'Explore plans' action.
+    The action can be either a native <button> or a text link implemented as
+    <span role="button">. The heading, quota-specific reset text, and the
+    complete set of variant-specific actions must belong to the same ancestor.
+    This prevents clicking an unrelated 'Not now' elsewhere on the page.
     """
     try:
         headings = page.get_by_role(
-            "heading", name="Upgrade to keep chatting", exact=True
+            "heading",
+            name=re.compile(
+                r"^(?:Upgrade to keep chatting|Keep chatting with Claude Pro)$",
+                re.I,
+            ),
+            exact=True,
         )
         for index in range(await headings.count()):
             heading = headings.nth(index)
             if not await heading.is_visible():
                 continue
             root = heading.locator(
-                "xpath=ancestor::*["
-                ".//button[normalize-space(.)='Not now'] and "
-                ".//button[normalize-space(.)='Explore plans']"
-                "][1]"
+                "xpath=ancestor::*[.//*["
+                "(@role='button' or self::button) and normalize-space(.)='Not now'"
+                "]][1]"
             )
             if await root.count() != 1:
                 continue
+            title = (await heading.inner_text(timeout=1_000)).strip()
             body_text = await root.inner_text(timeout=1_500)
-            labels = await root.locator("button").evaluate_all(
-                "buttons => buttons.map(button => (button.innerText || '').replace(/\\s+/g, ' ').trim())"
+            labels = await root.locator("button, [role='button']").evaluate_all(
+                "els => els.filter(el => { const r=el.getBoundingClientRect(); "
+                "const s=getComputedStyle(el); return r.width>0 && r.height>0 && "
+                "s.display!=='none' && s.visibility!=='hidden'; }).map(el => "
+                "(el.innerText || el.getAttribute('aria-label') || '')"
+                ".replace(/\\s+/g, ' ').trim())"
             )
-            if not is_quota_upgrade_dialog(
-                "Upgrade to keep chatting", body_text, labels
-            ):
+            if not is_quota_upgrade_dialog(title, body_text, labels):
                 continue
+
             not_now = root.get_by_role("button", name="Not now", exact=True)
-            explore = root.get_by_role("button", name="Explore plans", exact=True)
-            if await not_now.count() != 1 or await explore.count() != 1:
+            if await not_now.count() != 1:
                 continue
             return root, not_now
     except Exception as exc:
@@ -520,13 +544,19 @@ async def quota_upgrade_dialog_state(page: Page) -> dict[str, Any]:
         "not_now_visible": False,
         "not_now_enabled": False,
         "not_now_actionability": "dialog-not-found",
+        "dialog_variant": "unknown",
     }
     located = await locate_quota_upgrade_dialog(page)
     if located is None:
         return result
-    _root, not_now = located
+    root, not_now = located
     result["visible"] = True
     try:
+        title = await root.get_by_role("heading").first.inner_text(timeout=1_000)
+        result["dialog_variant"] = (
+            "keep-chatting-pro" if "Keep chatting with Claude Pro" in title
+            else "upgrade-to-keep-chatting"
+        )
         result["not_now_visible"] = await not_now.is_visible()
         if not result["not_now_visible"]:
             result["not_now_actionability"] = "not-now-not-visible"
@@ -573,7 +603,10 @@ async def dismiss_quota_upgrade_dialog(page: Page, dry_run: bool = False) -> boo
         )
         return False
     await not_now.click(timeout=3_000)
-    logger.info("Quota-Upgrade-Dialog mit 'Not now' geschlossen; 'Explore plans' nicht ausgewählt.")
+    logger.info(
+        "Quota-Upgrade-Dialog (%s) mit 'Not now' geschlossen; Upgrade-Aktionen nicht ausgewählt.",
+        state.get("dialog_variant", "unknown"),
+    )
     try:
         await root.wait_for(state="hidden", timeout=2_000)
         logger.info("Quota-Upgrade-Dialog ist nicht mehr sichtbar.")
@@ -834,7 +867,8 @@ async def run(args: argparse.Namespace) -> int:
                     f"Not now sichtbar={popup_state['not_now_visible']}, "
                     f"klickbar={popup_state['not_now_enabled']}, "
                     f"Prüfung={popup_state['not_now_actionability']}; "
-                    "Explore plans wird nicht ausgewählt"
+                    f"Variante={popup_state.get('dialog_variant', 'unknown')}; "
+                    "Upgrade-Aktionen werden nicht ausgewählt"
                 )
                 if state != last_state or reason != last_reason:
                     logger.info("Zustand: %s | %s", state, reason)

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Claude quota modal fixture</title></head>
+<body>
+  <!-- Reduced fixture based on the user-provided Claude DOM, 2026-12-10. -->
+  <div class="p-6 flex flex-col gap-4 min-h-0 overflow-y-auto overscroll-contain">
+    <h1>Keep chatting with Claude Pro</h1>
+    <p>
+      Your free messages return at <span class="whitespace-nowrap">5:40 PM</span>,
+      or keep going now with Pro.
+    </p>
+    <p>Plus, get more ways to use Claude:</p>
+    <div class="mt-2 flex flex-col gap-6">
+      <ul role="list">
+        <li>Higher usage limits</li>
+        <li>Access to more Claude models</li>
+        <li>Unlimited projects to organize chats</li>
+        <li>Power through tasks with Claude</li>
+      </ul>
+      <div role="radiogroup" aria-label="Billing">
+        <span role="radio" aria-checked="true">Monthly NZ$40/month</span>
+        <span role="radio" aria-checked="false">Yearly NZ$34/month</span>
+      </div>
+      <div class="flex flex-col items-center gap-2">
+        <button type="button">Upgrade to Pro</button>
+        <div class="mt-1 flex flex-row flex-wrap items-center justify-center gap-2">
+          <span data-cds="TextLink" role="button" tabindex="0">See all plans</span>
+          <span aria-hidden="true">·</span>
+          <span data-cds="TextLink" role="button" tabindex="0" id="not-now">Not now</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.querySelector('#not-now').addEventListener('click', () => {
+      document.querySelector('.p-6').remove();
+    });
+  </script>
+</body>
+</html>
