@@ -1,6 +1,58 @@
-# Claude PR Watcher 1.6 (Ubuntu 26.04 / Wayland)
+# Claude PR Watcher 1.7 (Ubuntu 26.04 / Wayland)
 
 Eigenständiges Python-Programm zur Überwachung eines Claude.ai-Chats. **Kein systemd-Dienst.** Start und Stop erfolgen über Shell-Skripte.
+
+## Update aus Version 1.6
+
+Version 1.7 behebt eine Folge von zwei Kontingent-Popups. In den Live-Logs wurde zuerst `Upgrade to keep chatting` geschlossen. Fünf Sekunden später erschien `Keep chatting with Claude Pro`; dieser zweite Dialog blieb offen, weil Version 1.6 mit `quota_dialog_click_attempted` nur einen Dialogklick pro Hauptschleife erlaubte.
+
+Die globale Ein-Klick-Sperre wurde entfernt. Nach jedem erfolgreichen `Not now`-Klick überwacht der Watcher die Seite für ein konfigurierbares kurzes Nachlauf-Fenster mit engerem Polling. Erscheint in dieser Zeit ein weiteres, unabhängig verifiziertes Kontingent-Popup, wird auch dieses über sein eigenes `Not now` geschlossen. Die Überwachung endet erst nach einem dialogfreien Ruhefenster oder wenn eine Sicherheitsgrenze erreicht wird.
+
+Standardwerte in `config.json`:
+
+```json
+{
+  "quota_dialog_followup_window_seconds": 6.0,
+  "quota_dialog_followup_poll_seconds": 0.5,
+  "quota_dialog_max_dismissals_per_window": 5
+}
+```
+
+- `quota_dialog_followup_window_seconds`: Wie lange nach dem letzten geschlossenen Popup auf weitere Dialoge gewartet wird.
+- `quota_dialog_followup_poll_seconds`: Prüfintervall während dieses Nachlaufs.
+- `quota_dialog_max_dismissals_per_window`: Sicherheitsgrenze gegen eine unerwartete Endlosschleife. Ein darüber hinaus sichtbarer Dialog bleibt offen und wird protokolliert.
+- Der normale `poll_seconds`-Wert bleibt für die übrige Überwachung unverändert.
+- Wenn `Not now` nicht eindeutig oder nicht sicher anklickbar ist, wird nicht geklickt. Wenn der Dialog nach dem Klick nicht verschwindet, gibt es keinen Wiederholungsklick auf denselben Dialog.
+- Im `--dry-run` werden Popups weiterhin nur erkannt und protokolliert.
+
+Die konkrete Ursache war ein Zustandsfehler, kein falscher Button-Selektor: In Version 1.6 setzte der erste erfolgreiche Klick `quota_dialog_click_attempted=True`. Beim zweiten Popup war diese Variable noch gesetzt, deshalb wurde der zweite erkannte Dialog nicht bearbeitet. Version 1.7 verarbeitet jedes nacheinander sichtbar werdende Popup separat.
+
+### Update-Befehl aus Version 1.6
+
+```bash
+cd ~/bin/claude-pr-watcher
+./stop.sh
+cp app.py app.py.v1.6.bak
+mkdir -p /tmp/cpw-v1.7
+unzip -oq ~/Downloads/claude-pr-watcher-ubuntu-v1.7.zip -d /tmp/cpw-v1.7
+cp /tmp/cpw-v1.7/claude-pr-watcher/app.py .
+cp /tmp/cpw-v1.7/claude-pr-watcher/tests/test_upgrade_dialog_chain.py tests/
+cp /tmp/cpw-v1.7/claude-pr-watcher/README.md .
+.venv/bin/python -m py_compile app.py
+.venv/bin/python -m pytest -q
+./start.sh --dry-run
+```
+
+Erst wenn die Logausgabe im Dry-Run passt, den normalen Betrieb mit `./start.sh` starten.
+
+## Änderungen in Version 1.7
+
+- Entfernt die globale Sperre, die nach dem Schließen eines ersten Quota-Popups alle weiteren Popups bis zum nächsten Zyklus blockiert hatte.
+- Erkennt und schließt aufeinanderfolgende Varianten (`Upgrade to keep chatting` und `Keep chatting with Claude Pro`) jeweils separat.
+- Überwacht nach dem ersten Schließen standardmäßig sechs Sekunden lang alle 0,5 Sekunden auf verspätet erscheinende Folge-Popups.
+- Begrenzt die Anzahl der Schließversuche standardmäßig auf fünf pro Folge.
+- Ein fehlgeschlagener Close-Versuch oder ein Dialog, der nach „Not now“ sichtbar bleibt, führt nicht zu einem schnellen Wiederholungsklick.
+- Ergänzt Regressionstests für einen zweiten Dialog, der erst ungefähr fünf Sekunden nach dem ersten erscheint, für die Sicherheitsgrenze und für Dry-Run.
 
 ## Update aus Version 1.5
 
@@ -198,7 +250,7 @@ Die Abschlussprüfung ist absichtlich konservativ. Falls Claude deinen Antwortau
 
 ## Tests
 
-Die Paketversion 1.6 enthält 19 Unit-Tests. Für die zweite Variante liegt ein reduziertes, anonymisiertes DOM-Fixture unter `tests/fixtures/keep-chatting-with-claude-pro.html`. Beide beobachteten Dialogvarianten wurden zusätzlich in einer lokalen Chromium-Integration mit repräsentativen DOM-Strukturen geprüft: „Not now“ wurde jeweils genau einmal ausgelöst und der Dialog verschwand; „Explore plans“, „Upgrade to Pro“ und „See all plans“ blieben unberührt.
+Die Paketversion 1.7 enthält 22 Unit-Tests. Für die zweite Variante liegt ein reduziertes, anonymisiertes DOM-Fixture unter `tests/fixtures/keep-chatting-with-claude-pro.html`. Beide beobachteten Dialogvarianten wurden zusätzlich in einer lokalen Chromium-Integration mit repräsentativen DOM-Strukturen geprüft: „Not now“ wurde jeweils genau einmal ausgelöst und der Dialog verschwand; „Explore plans“, „Upgrade to Pro“ und „See all plans“ blieben unberührt.
 
 Nach `./install.sh`:
 

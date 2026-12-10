@@ -14,5 +14,8 @@
     "Reihenfolge der Tickets"
   ],
   "stop_when_pr_package_ready": true,
-  "cdp_url": "http://127.0.0.1:9222"
+  "cdp_url": "http://127.0.0.1:9222",
+  "quota_dialog_followup_window_seconds": 6.0,
+  "quota_dialog_followup_poll_seconds": 0.5,
+  "quota_dialog_max_dismissals_per_window": 5
 }

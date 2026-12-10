@@ -18,7 +18,7 @@ from typing import Any
 
 from playwright.async_api import async_playwright, BrowserContext, Page
 
-APP_NAME = "Claude PR Watcher 1.6"
+APP_NAME = "Claude PR Watcher 1.7"
 HOME = Path.home()
 APP_DIR = HOME / ".local" / "share" / "claude-pr-watcher"
 STATE_DIR = HOME / ".local" / "state" / "claude-pr-watcher"
@@ -119,6 +119,9 @@ def load_config(path: Path) -> dict[str, Any]:
             "Reihenfolge der Tickets",
         ],
         "stop_when_pr_package_ready": True,
+        "quota_dialog_followup_window_seconds": 6.0,
+        "quota_dialog_followup_poll_seconds": 0.5,
+        "quota_dialog_max_dismissals_per_window": 5,
         "cdp_url": "http://127.0.0.1:9222",
     }
     defaults.update(raw)
@@ -612,11 +615,75 @@ async def dismiss_quota_upgrade_dialog(page: Page, dry_run: bool = False) -> boo
         logger.info("Quota-Upgrade-Dialog ist nicht mehr sichtbar.")
     except Exception:
         logger.warning(
-            "'Not now' wurde geklickt, aber der Dialog ist noch sichtbar. "
-            "Es erfolgt kein sofortiger zweiter Klick."
+            "'Not now' wurde geklickt, aber genau dieser Dialog ist weiterhin sichtbar. "
+            "Kein Wiederholungsklick; der Watcher prüft später erneut."
         )
+        return False
     notify("Claude-Kontingent erreicht", "Upgrade-Dialog mit 'Not now' geschlossen. Der Watcher überwacht weiter.")
     return True
+
+
+async def dismiss_consecutive_quota_upgrade_dialogs(
+    page: Page,
+    dry_run: bool = False,
+    followup_window_seconds: float = 6.0,
+    followup_poll_seconds: float = 0.5,
+    max_dismissals: int = 5,
+) -> tuple[int, dict[str, Any]]:
+    """Dismiss a chain of quota dialogs and watch briefly for a follow-up variant.
+
+    Claude can replace one quota modal with another variant after the first
+    ``Not now`` click. A one-click-per-main-loop guard would then leave the next
+    dialog open. This routine treats each newly visible, independently verified
+    quota modal as a separate dismissal and polls quickly for a short quiet window
+    after every successful close. It never clicks plan/upgrade actions.
+    """
+    dismissed = 0
+    poll_interval = max(0.1, float(followup_poll_seconds))
+    quiet_checks = max(1, int(max(0.0, followup_window_seconds) / poll_interval))
+    checks_since_last_dismissal = 0
+    latest_state: dict[str, Any] = {"visible": False}
+
+    while True:
+        latest_state = await quota_upgrade_dialog_state(page)
+        if not latest_state.get("visible"):
+            if dismissed == 0 or checks_since_last_dismissal >= quiet_checks:
+                return dismissed, latest_state
+            await asyncio.sleep(poll_interval)
+            checks_since_last_dismissal += 1
+            continue
+
+        variant = latest_state.get("dialog_variant", "unknown")
+        logger.info(
+            "Quota-Upgrade-Dialog erkannt: Variante=%s, Not now sichtbar=%s, "
+            "klickbar=%s, Prüfung=%s, Folge-Dialoge geschlossen=%d.",
+            variant,
+            latest_state.get("not_now_visible", False),
+            latest_state.get("not_now_enabled", False),
+            latest_state.get("not_now_actionability", "unbekannt"),
+            dismissed,
+        )
+        if dry_run:
+            await dismiss_quota_upgrade_dialog(page, dry_run=True)
+            return dismissed, latest_state
+
+        if dismissed >= max(1, int(max_dismissals)):
+            logger.warning(
+                "Sicherheitsgrenze erreicht: maximal %d Quota-Dialoge in einer Folge "
+                "geschlossen. Weiterer Dialog bleibt unangetastet.",
+                max_dismissals,
+            )
+            return dismissed, latest_state
+
+        did_dismiss = await dismiss_quota_upgrade_dialog(page, dry_run=False)
+        if not did_dismiss:
+            return dismissed, latest_state
+
+        dismissed += 1
+        checks_since_last_dismissal = 0
+        # Give React/Claude time to mount a second modal, then inspect it more
+        # frequently than the normal five-second monitoring interval.
+        await asyncio.sleep(poll_interval)
 
 
 async def quota_retry_state(page: Page, snapshot: dict[str, Any]) -> tuple[bool, bool, str]:
@@ -845,7 +912,6 @@ async def run(args: argparse.Namespace) -> int:
         quota_cycle_clicked = False
         last_quota_identity = ""
         last_notice = 0.0
-        quota_dialog_click_attempted = False
 
         while True:
             if not context.pages:
@@ -856,34 +922,49 @@ async def run(args: argparse.Namespace) -> int:
                 await asyncio.sleep(float(config.get("poll_seconds", 5)))
                 continue
 
-            # Claude sometimes blocks the chat with an upgrade modal at the quota
-            # boundary. Dismiss only the exact quota dialog using its "Not now" action.
-            # Do this before normal state classification so an overlay cannot mask the chat.
-            popup_state = await quota_upgrade_dialog_state(page)
-            if popup_state["visible"]:
+            # A quota limit can produce more than one modal in sequence. For
+            # example, dismissing "Upgrade to keep chatting" may reveal a second
+            # "Keep chatting with Claude Pro" dialog. Close every independently
+            # verified "Not now" dialog and poll briefly for follow-ups before
+            # classifying the underlying chat. There is deliberately no global
+            # one-click guard: it previously suppressed the second modal.
+            dismissed_dialogs, popup_state = await dismiss_consecutive_quota_upgrade_dialogs(
+                page,
+                dry_run=args.dry_run,
+                followup_window_seconds=float(
+                    config.get("quota_dialog_followup_window_seconds", 6.0)
+                ),
+                followup_poll_seconds=float(
+                    config.get("quota_dialog_followup_poll_seconds", 0.5)
+                ),
+                max_dismissals=int(
+                    config.get("quota_dialog_max_dismissals_per_window", 5)
+                ),
+            )
+            if popup_state.get("visible"):
                 state = "QUOTA_UPGRADE_DIALOG"
                 reason = (
-                    "Upgrade-Dialog nach 5-Stunden-Kontingent erkannt; "
-                    f"Not now sichtbar={popup_state['not_now_visible']}, "
-                    f"klickbar={popup_state['not_now_enabled']}, "
-                    f"Prüfung={popup_state['not_now_actionability']}; "
-                    f"Variante={popup_state.get('dialog_variant', 'unknown')}; "
-                    "Upgrade-Aktionen werden nicht ausgewählt"
+                    "Quota-Upgrade-Dialog bleibt sichtbar; "
+                    f"Variante={popup_state.get('dialog_variant', 'unknown')}, "
+                    f"Not now sichtbar={popup_state.get('not_now_visible', False)}, "
+                    f"klickbar={popup_state.get('not_now_enabled', False)}, "
+                    f"Prüfung={popup_state.get('not_now_actionability', 'unbekannt')}, "
+                    f"bereits in dieser Folge geschlossen={dismissed_dialogs}"
                 )
                 if state != last_state or reason != last_reason:
                     logger.info("Zustand: %s | %s", state, reason)
                     last_state, last_reason = state, reason
-                if not quota_dialog_click_attempted:
-                    if args.dry_run:
-                        await dismiss_quota_upgrade_dialog(page, dry_run=True)
-                        quota_dialog_click_attempted = True
-                    else:
-                        did_dismiss = await dismiss_quota_upgrade_dialog(page)
-                        if did_dismiss:
-                            quota_dialog_click_attempted = True
                 await asyncio.sleep(max(1.0, float(config.get("poll_seconds", 5))))
                 continue
-            quota_dialog_click_attempted = False
+            if dismissed_dialogs:
+                logger.info(
+                    "Quota-Popup-Folge abgearbeitet: %d Dialog(e) mit 'Not now' geschlossen; "
+                    "kein weiterer Dialog im %.1f-Sekunden-Nachlauf erkannt.",
+                    dismissed_dialogs,
+                    float(config.get("quota_dialog_followup_window_seconds", 6.0)),
+                )
+                last_state = None
+                last_reason = None
 
             info = await classify(page, config)
             state = str(info["state"])
